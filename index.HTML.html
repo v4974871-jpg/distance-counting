@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#3b0a8f">
+<title>Distance Counting</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;margin:0;font-family:system-ui,sans-serif}
+body{color:#fff;min-height:100vh;padding:calc(12px + env(safe-area-inset-top)) 12px 24px;background:linear-gradient(135deg,#ff0080,#7a00ff,#0066ff,#00b36b,#e6a800,#ff3d00);background-size:400% 400%;animation:flow 14s ease infinite}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;background-image:radial-gradient(#fff 1px,transparent 2px),radial-gradient(#ffe066 1px,transparent 2px);background-size:47px 53px,71px 67px;animation:tw 2s infinite alternate}
+@keyframes flow{50%{background-position:100% 100%}}@keyframes tw{from{opacity:.15}to{opacity:.7}}@keyframes shine{to{background-position:200% 0}}
+main{position:relative;max-width:480px;margin:auto}
+header{display:flex;gap:10px;align-items:center}header img{width:64px;border-radius:16px}
+h1{font-size:1.7rem;background:linear-gradient(90deg,#ffd700,#fff,#ffd700,#fff,#ffd700);background-size:200% 0;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 3s linear infinite;filter:drop-shadow(0 2px 2px #0008)}
+.card,.big{background:#10063acc;border:2px solid #ffd700;border-radius:18px;padding:12px;margin-top:12px;box-shadow:0 0 14px #ffd70088}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+button,select{font-size:1rem;font-weight:700;color:#fff;border:2px solid #fff8;border-radius:14px;padding:12px;background:#2a1275;width:100%}
+.m.on{border-color:#ffd700;background:linear-gradient(135deg,#ff0080,#ff9500);box-shadow:0 0 16px #ffd700}
+.big{text-align:center}.big b{display:block;font-size:3.4rem;color:#b6ff3b}
+#go{background:#00a844;margin-top:12px;font-size:1.3rem}#go.stop{background:#e0002b}
+.row{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid #fff3}
+canvas{width:100%;height:160px}
+h2{font-size:1.05rem;color:#ffd700;margin-bottom:6px}
+#dark{position:fixed;inset:0;background:#000;display:none;z-index:9;color:#555;text-align:center;padding-top:40vh;user-select:none}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header><img src="icon-192.png" alt=""><div><h1>Distance Counting</h1><p>Walk, Run, Cycle, Travel</p></div></header>
+<div class="grid" id="modes">
+<button class="m on" data-m="walk">🚶 Walking</button><button class="m" data-m="run">🏃 Running</button>
+<button class="m" data-m="cycle">🚴 Cycling</button><button class="m" data-m="vehicle">🚗 Vehicle</button>
+</div>
+<select id="veh" class="card" hidden><option>2 Wheeler</option><option>4 Wheeler</option><option>Bus</option></select>
+<div class="big"><span id="label">Aaj ki doori (is session)</span><b id="km">0.00</b>km <span id="meter">(0 meter)</span><p id="msg">Start dabayein</p></div>
+<button id="go">▶ Start</button>
+<button id="pocket" class="card" hidden>🌑 Pocket mode (kaali screen)</button>
+<div class="card">
+<div class="row"><span>Samay</span><b id="time">00:00:00</b></div>
+<div class="row"><span>Abhi ki speed</span><b id="now">0.0 km/h</b></div>
+<div class="row"><span>Average speed</span><b id="avg">0.0 km/h</b></div>
+<div class="row"><span>Max speed</span><b id="max">0.0 km/h</b></div>
+<canvas id="map" width="440" height="160" aria-label="Route"></canvas>
+</div>
+<div class="card"><h2>📅 Aaj ka total</h2><div id="today"></div></div>
+<div class="card"><h2>🏆 Best record</h2><div id="best"></div></div>
+<div class="card"><h2>🕘 History</h2><div id="hist"></div></div>
+</main>
+<div id="dark">Tracking chalu hai.<br>Wapas aane ke liye do baar tap karein.</div>
+<script>
+const $=id=>document.getElementById(id),names={walk:'🚶 Walking',run:'🏃 Running',cycle:'🚴 Cycling',vehicle:'🚗 Vehicle'},limit={walk:12,run:30,cycle:70,vehicle:200};
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const BG=window.Capacitor?.Plugins?.BackgroundGeolocation;
+let mode='walk',s=load('dc_live',null),hist=load('dc_hist',[]),watch=null,timer,lock;
+const day=t=>new Date(t).toDateString();
+const hms=ms=>new Date(ms).toISOString().slice(11,19);
+const fmt=km=>km.toFixed(2)+' km ('+Math.round(km*1000)+' m)';
+const slot=t=>{const h=new Date(t).getHours();return h<12?'Morning':h<17?'Dopahar':'Evening'};
+function dist(a,b){const r=Math.PI/180,x=Math.sin((b[0]-a[0])*r/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin((b[1]-a[1])*r/2)**2;return 12742*Math.asin(Math.sqrt(x))}
+function pick(m){mode=m;document.querySelectorAll('.m').forEach(b=>b.classList.toggle('on',b.dataset.m===m));$('veh').hidden=m!=='vehicle'}
+document.querySelectorAll('.m').forEach(b=>b.onclick=()=>{if(!s)pick(b.dataset.m)});
+function onPos(p){
+  if(!s)return;
+  const c=p.coords,pt=[c.latitude,c.longitude],t=p.timestamp;
+  if(c.accuracy>35){$('msg').textContent='GPS kamzor hai, khuli jagah par jaayein';return}
+  $('msg').textContent='Tracking chalu ✅';
+  if(!s.last){s.last=pt;s.lt=t;s.path.push(pt);return}
+  const d=dist(s.last,pt),h=(t-s.lt)/36e5;
+  if(h<=0)return;
+  if(d*1000<Math.max(4,c.accuracy*.5)){if(t-s.lt>8000)s.now=0;show();return}
+  const v=d/h;
+  if(v>limit[s.mode]){$('msg').textContent='Speed is mode se zyada hai, sahi mode chunein';s.last=pt;s.lt=t;return}
+  s.km+=d;s.now=v;s.max=Math.max(s.max,v);s.last=pt;s.lt=t;s.path.push(pt);
+  save('dc_live',s);show()
+}
+function show(){
+  const x=s||{km:0,now:0,max:0,start:Date.now(),path:[]},ms=Date.now()-x.start;
+  $('km').textContent=x.km.toFixed(2);$('meter').textContent='('+Math.round(x.km*1000)+' meter)';
+  $('time').textContent=hms(ms);$('now').textContent=x.now.toFixed(1)+' km/h';
+  $('avg').textContent=(ms>1000?x.km/(ms/36e5):0).toFixed(1)+' km/h';$('max').textContent=x.max.toFixed(1)+' km/h';
+  draw(x.path)
+}
+function draw(p){
+  const g=$('map').getContext('2d');g.clearRect(0,0,440,160);
+  if(p.length<2)return;
+  const k=Math.cos(p[0][0]*Math.PI/180),X=p.map(q=>q[1]*k),Y=p.map(q=>q[0]);
+  const x0=Math.min(...X),y0=Math.min(...Y),f=Math.min(400/((Math.max(...X)-x0)||1e-6),130/((Math.max(...Y)-y0)||1e-6));
+  g.beginPath();X.forEach((x,i)=>g.lineTo(20+(x-x0)*f,145-(Y[i]-y0)*f));g.strokeStyle='#00e5ff';g.lineWidth=4;g.stroke();
+  [[0,'#3f6'],[p.length-1,'#f34']].forEach(([i,c])=>{g.beginPath();g.arc(20+(X[i]-x0)*f,145-(Y[i]-y0)*f,7,0,7);g.fillStyle=c;g.fill()})
+}
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
+async function native(){
+  try{await window.Capacitor.Plugins.LocalNotifications?.requestPermissions()}catch{}
+  if(!s)return;
+  const id=await BG.addWatcher({backgroundTitle:'Distance Counting chalu hai',backgroundMessage:'Doori naapi ja rahi hai',requestPermissions:true,stale:false,distanceFilter:5},(l,e)=>{
+    if(e){$('msg').textContent='Location permission Allow karein';if(e.code==='NOT_AUTHORIZED')BG.openSettings();return}
+    if(l)onPos({coords:l,timestamp:l.time})
+  });
+  if(s)watch=id;else BG.removeWatcher({id})
+}
+function run(){
+  if(!BG&&!navigator.geolocation){$('msg').textContent='Is phone me GPS support nahi hai';return}
+  if(BG)native();else watch=navigator.geolocation.watchPosition(onPos,e=>$('msg').textContent=e.code===1?'Location permission Allow karein':'GPS on karein',{enableHighAccuracy:true,maximumAge:0});
+  timer=setInterval(show,1000);if(!BG)awake();
+  $('go').textContent='⏹ Stop';$('go').className='stop';$('pocket').hidden=!!BG;$('msg').textContent='GPS signal dhoondh rahe hain…'
+}
+function stop(){
+  if(BG){if(watch!=null)BG.removeWatcher({id:watch});watch=null}else navigator.geolocation.clearWatch(watch);clearInterval(timer);lock&&lock.release().catch(()=>{});
+  const r={mode:s.mode,veh:s.veh,start:s.start,end:Date.now(),km:s.km,max:s.max};
+  r.avg=r.km/((r.end-r.start)/36e5)||0;hist.unshift(r);hist=hist.slice(0,200);save('dc_hist',hist);save('dc_live',null);s=null;
+  $('go').textContent='▶ Start';$('go').className='';$('pocket').hidden=true;
+  $('msg').textContent=(r.km>=.01?'Result: aap '+fmt(r.km)+' chale':'Aap nahi chale')+' | '+hms(r.end-r.start)+' | avg '+r.avg.toFixed(1)+' km/h';
+  lists()
+}
+function lists(){
+  const row=(a,b)=>`<div class="row"><span>${a}</span><b>${b}</b></div>`,t=hist.filter(r=>day(r.start)===day(Date.now()));
+  const sum=a=>a.reduce((n,r)=>n+r.km,0);
+  $('today').innerHTML=Object.keys(names).map(m=>row(names[m],fmt(sum(t.filter(r=>r.mode===m))))).join('')+row('Total',fmt(sum(t)))+row('Paidal chale?',sum(t.filter(r=>r.mode==='walk'||r.mode==='run'))>=.01?'Haan ✅':'Nahi ❌');
+  $('best').innerHTML=Object.keys(names).map(m=>row(names[m],fmt(Math.max(0,...hist.filter(r=>r.mode===m).map(r=>r.km))))).join('');
+  const tm=x=>new Date(x).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+  $('hist').innerHTML=hist.slice(0,20).map(r=>row(`${slot(r.start)} ${names[r.mode]} ${r.veh||''}<br><small>${new Date(r.start).toLocaleDateString('en-IN')}, ${tm(r.start)} se ${tm(r.end)}, avg ${r.avg.toFixed(1)}, max ${r.max.toFixed(1)} km/h</small>`,r.km.toFixed(2)+' km')).join('')||'Abhi koi record nahi. Start dabakar pehla safar shuru karein.'
+}
+$('go').onclick=()=>{
+  if(s)return stop();
+  s={mode,veh:mode==='vehicle'?$('veh').value:'',start:Date.now(),km:0,now:0,max:0,last:null,lt:0,path:[]};
+  save('dc_live',s);show();run()
+};
+$('pocket').onclick=()=>$('dark').style.display='block';
+$('dark').ondblclick=()=>$('dark').style.display='none';
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&s){if(!BG)awake();show()}});
+lists();
+if(s){pick(s.mode);s.last=null;run()}
+show();
+if(!BG&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
